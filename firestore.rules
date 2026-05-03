@@ -1,0 +1,107 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Logic for User Entity
+    function isValidUser(data) {
+      return data.id is string && data.id.size() <= 128 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.email is string && data.email.size() <= 128 &&
+             data.role in ['citizen', 'admin'] &&
+             (data.get('avatar', null) == null || (data.avatar is string && data.avatar.size() <= 500)) &&
+             (data.get('age', null) == null || (data.age is number && data.age >= 0 && data.age <= 150)) &&
+             (data.get('gender', null) == null || (data.gender is string && data.gender.size() <= 20)) &&
+             (data.get('department', null) == null || (data.department is string && data.department.size() <= 100)) &&
+             (data.get('jobId', null) == null || (data.jobId is string && data.jobId.size() <= 50)) &&
+             (data.get('createdAt', null) == null || data.createdAt is timestamp);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      
+      allow create: if isOwner(userId) && isValidUser(incoming()) && 
+                       incoming().id == userId;
+
+      allow update: if (isOwner(userId) || isAdmin()) && isValidUser(incoming()) && (
+        // Action: Update Profile (Citizen)
+        (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatar', 'age', 'gender', 'updatedAt']) && 
+         incoming().role == existing().role &&
+         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)) ||
+        // Action: Admin Overrides
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'name', 'avatar', 'department', 'jobId', 'updatedAt']) &&
+         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time))
+      );
+    }
+
+    // Logic for Issue Entity
+    function isValidIssue(data) {
+      return data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.summary is string && data.summary.size() > 0 && data.summary.size() <= 2000 &&
+             data.category in ['sanitation', 'roads', 'water', 'electricity', 'other'] &&
+             data.status in ['pending', 'assigned', 'resolved', 'critical'] &&
+             data.location is string && data.location.size() <= 500 &&
+             data.authorId is string && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() <= 100 &&
+             (!('latitude' in data) || data.latitude == null || data.latitude is number) &&
+             (!('longitude' in data) || data.longitude == null || data.longitude is number);
+    }
+
+    match /issues/{issueId} {
+      allow read: if true; // Public view
+      
+      allow create: if isSignedIn() && isValidIssue(incoming()) && 
+                       isValidId(issueId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().createdAt == request.time;
+
+      allow update: if (isOwner(existing().authorId) || isAdmin()) && isValidIssue(incoming()) && (
+        // Action: Author edits
+        (isOwner(existing().authorId) && existing().status == 'pending' && 
+         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'location', 'updatedAt']) &&
+         incoming().updatedAt == request.time) ||
+        
+        // Action: Admin updates status
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+         incoming().updatedAt == request.time)
+      );
+      
+      allow delete: if isAdmin();
+    }
+  }
+}

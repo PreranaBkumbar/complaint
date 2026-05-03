@@ -1,0 +1,9 @@
+{
+  "name": "CivicAI",
+  "description": "An AI-powered civic engagement platform for citizens to report issues and for authorities to manage municipal operations.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": []
+}
